@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Hành trình">
+<meta name="theme-color" content="#0f7a3d">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Bản đồ hành trình</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+/* VOICE: gọn, rõ như sổ lộ trình của người đi thị trường
+   IDEA: sổ nhật ký xe — bản đồ là trang chính, số liệu là dòng ghi chép
+   PICTURE: bản đồ tuyến đường chiếm nửa trên màn hình
+   COLOUR and TYPE: nền trắng, mực đậm, xanh lá thương hiệu cho tuyến, đỏ cho điểm dừng; Be Vietnam Pro
+   LAYOUT: thanh nút trên cùng, bản đồ, 4 số liệu, danh sách điểm dừng */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101412);--ink:light-dark(#15201a,#e8efe9);--mut:light-dark(#5d6b62,#9aa8a0);--line:light-dark(#dde4df,#2a332e);--g:#0f7a3d;--r:#d6352b;--card:light-dark(#f4f7f5,#18201b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Be Vietnam Pro",system-ui,sans-serif}
+header{padding:14px max(4vw,14px) 8px}
+h1{font-size:24px;line-height:1.1;margin:0 0 4px}
+.sub{color:var(--mut);font-size:14px;margin:0}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:8px max(4vw,14px)}
+button,.btn{font:inherit;font-weight:600;line-height:1;min-height:46px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+button:focus-visible,.btn:focus-within{outline:3px solid var(--g);outline-offset:2px}
+#go{background:var(--g);color:#fff;border-color:var(--g)}
+#go.on{background:var(--r);border-color:var(--r)}
+.btn input{position:absolute;opacity:0;width:1px;height:1px}
+#map{background:light-dark(#eef2ef,#1b231e);height:52vh;min-height:320px;margin:4px max(4vw,14px);border-radius:12px;border:1px solid var(--line)}
+.st{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:10px max(4vw,14px)}
+.st div{background:var(--card);border-radius:10px;padding:10px 12px}
+.st b{display:block;font-size:24px;white-space:nowrap}.st span{color:var(--mut);font-size:13px}
+#tip{padding:0 max(4vw,14px);margin:0 0 4px;font-size:14px}
+#msg{padding:0 max(4vw,14px);color:var(--mut);font-size:14px;min-height:20px}
+#msg.warn{color:var(--r)}
+section{padding:6px max(4vw,14px) 30px}
+h2{font-size:18px;margin:12px 0 6px}
+ol{padding-left:22px;margin:0}li{padding:6px 0;border-bottom:1px solid var(--line)}
+li small{color:var(--mut)}
+select{font:inherit;min-height:46px;border-radius:10px;padding:0 10px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.lbl{background:#fff;color:#15201a;border:2px solid var(--r);border-radius:50%;width:24px;height:24px;font:700 12px/20px sans-serif;text-align:center}
+@media(max-width:600px){.st{grid-template-columns:repeat(2,minmax(0,1fr))}#map{height:48vh}}
+</style>
+</head>
+<body>
+<header>
+<h1>Bản đồ hành trình</h1>
+<p class="sub">Bấm Bắt đầu khi xuất phát, Dừng khi về. Hoặc mở file GPX / Google Timeline để vẽ lại.</p>
+</header>
+<div class="bar">
+<button id="go">▶ Bắt đầu</button>
+<label class="btn">📂 Mở file<input type="file" id="file" accept=".gpx,.kml,.json,application/json,application/gpx+xml"></label>
+<select id="day" hidden aria-label="Chọn ngày"></select>
+<button id="gpx">Lưu GPX</button>
+<a class="btn" id="gm" href="#" target="_blank" rel="noopener">Mở Google Maps</a>
+<button id="clr">Xóa</button>
+</div>
+<p id="tip" hidden>Bản xem trên Claude: mở file GPX / Timeline để vẽ lại tuyến. Bấm vào từng điểm dừng để xem đúng chỗ trên Google Maps.</p>
+<p id="msg"></p>
+<div id="map"></div>
+<div class="st">
+<div><b id="km">0</b><span>km đã đi</span></div>
+<div><b id="tt">0:00</b><span>tổng thời gian</span></div>
+<div><b id="mv">0:00</b><span>thời gian lăn bánh</span></div>
+<div><b id="ns">0</b><span>điểm dừng</span></div>
+</div>
+<section>
+<h2>Các điểm dừng (đứng yên từ <select id="min" aria-label="Số phút dừng tối thiểu"><option>3</option><option selected>5</option><option>10</option><option>15</option></select> phút)</h2>
+<ol id="stops"><li><small>Chưa có dữ liệu.</small></li></ol>
+</section>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+if(!window.L){document.getElementById("msg").textContent="Không tải được bản đồ. Kiểm tra kết nối mạng rồi mở lại trang.";throw 0}
+const KEY='hanhtrinh_v1';
+let pts=[], all=[], visits=[], watch=null, lock=null;
+const framed=(()=>{try{return window.top!==window}catch(e){return true}})();
+let dl=null;if(framed&&window.claude&&claude.use)claude.use('downloads').then(d=>{dl=d}).catch(()=>{});
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const say=(t,w)=>{$('msg').textContent=t;$('msg').className=w?'warn':''};
+
+const map=L.map('map').setView([10.78,106.70],11);
+if(!framed)L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+if(framed){$('go').hidden=true;$('tip').hidden=false}
+const line=L.polyline([],{color:'#0f7a3d',weight:5}).addTo(map);
+const marks=L.layerGroup().addTo(map);
+
+const rad=d=>d*Math.PI/180;
+function dist(a,b){const R=6371000,dl=rad(b.lat-a.lat),dg=rad(b.lng-a.lng);const x=Math.sin(dl/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dg/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
+const hm=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+':'+String(m%60).padStart(2,'0')};
+const clock=t=>new Date(t).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'});
+const dkey=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+
+function findStops(p,minMin){
+  const out=[],R=120,min=minMin*60000;let i=0;
+  while(i<p.length){let j=i+1;
+    while(j<p.length&&dist(p[i],p[j])<=R)j++;
+    const end=p[j-1];
+    if(end.t-p[i].t>=min){let la=0,lo=0;for(let k=i;k<j;k++){la+=p[k].lat;lo+=p[k].lng}
+      out.push({lat:la/(j-i),lng:lo/(j-i),a:p[i].t,b:end.t,i0:i,i1:j-1});i=j}else i++}
+  return out}
+
+function render(fit){
+  const p=pts;line.setLatLngs(p.map(x=>[x.lat,x.lng]));marks.clearLayers();
+  let d=0,mv=0;
+  for(let i=1;i<p.length;i++){const s=dist(p[i-1],p[i]);d+=s;const dt=p[i].t-p[i-1].t;if(dt>0&&dt<600000&&s/(dt/1000)>1.5)mv+=dt}
+  const st=findStops(p,+$('min').value);
+  if(p.length){
+    L.circleMarker([p[0].lat,p[0].lng],{radius:9,color:'#fff',weight:3,fillColor:'#0f7a3d',fillOpacity:1}).bindPopup('Xuất phát '+clock(p[0].t)).addTo(marks);
+    const e=p[p.length-1];
+    L.circleMarker([e.lat,e.lng],{radius:9,color:'#fff',weight:3,fillColor:'#15201a',fillOpacity:1}).bindPopup((watch?'Vị trí hiện tại ':'Kết thúc ')+clock(e.t)).addTo(marks)}
+  st.forEach((s,n)=>L.marker([s.lat,s.lng],{icon:L.divIcon({className:'',html:'<div class="lbl">'+(n+1)+'</div>',iconSize:[24,24],iconAnchor:[12,12]})})
+    .bindPopup('Dừng '+(n+1)+': '+clock(s.a)+' – '+clock(s.b)+' ('+hm(s.b-s.a)+')').addTo(marks));
+  $('km').textContent=(d/1000).toFixed(1);
+  $('tt').textContent=p.length?hm(p[p.length-1].t-p[0].t):'0:00';
+  $('mv').textContent=hm(mv);$('ns').textContent=st.length;
+  $('stops').innerHTML=st.length?st.map((s,n)=>{
+    const g='https://www.google.com/maps/search/?api=1&query='+s.lat.toFixed(6)+','+s.lng.toFixed(6);
+    let km=0;for(let i=1;i<=s.i0;i++)km+=dist(p[i-1],p[i]);
+    return '<li><b>'+clock(s.a)+' – '+clock(s.b)+'</b> · dừng '+hm(s.b-s.a)+'<br><small>Tại km '+(km/1000).toFixed(1)+' · <a href="'+g+'" target="_blank" rel="noopener">xem chỗ này trên Google Maps</a></small></li>'}).join('')
+    :'<li><small>'+(p.length?'Chưa có điểm dừng nào đủ lâu.':'Chưa có dữ liệu.')+'</small></li>';
+  const w=[];if(p.length){const step=Math.max(1,Math.floor(p.length/9));for(let i=0;i<p.length;i+=step)w.push(p[i]);w.push(p[p.length-1])}
+  $('gm').href=w.length?'https://www.google.com/maps/dir/'+w.slice(0,10).map(x=>x.lat.toFixed(5)+','+x.lng.toFixed(5)).join('/'):'#';
+  if(fit&&p.length)map.fitBounds(line.getBounds(),{padding:[30,30]});
+}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(pts))}catch(e){}};
+
+/* ---- Ghi trực tiếp ---- */
+async function keepAwake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(watch&&document.visibilityState==='visible')keepAwake()});
+$('go').onclick=()=>{
+  if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null;lock&&lock.release();lock=null;
+    $('go').textContent='▶ Bắt đầu';$('go').classList.remove('on');say('Đã dừng. Tuyến đã lưu trên máy này.');render(true);return}
+  if(!navigator.geolocation){say('Trình duyệt này không có định vị.',1);return}
+  if(pts.length&&!$('go').dataset.ok){$('go').dataset.ok=1;say('Đang có tuyến cũ. Bấm Xóa nếu muốn ghi chuyến mới, hoặc bấm Bắt đầu lần nữa để ghi tiếp.');return}
+  $('day').hidden=true;
+  watch=navigator.geolocation.watchPosition(pos=>{
+    const c=pos.coords,q={lat:c.latitude,lng:c.longitude,t:pos.timestamp};
+    if(c.accuracy>60)return;
+    const last=pts[pts.length-1];if(last&&dist(last,q)<8&&q.t-last.t<60000)return;
+    pts.push(q);save();render(pts.length<3);map.panTo([q.lat,q.lng]);
+    say('Đang ghi · '+pts.length+' điểm · sai số '+Math.round(c.accuracy)+' m. Giữ màn hình sáng để ghi liên tục.');
+  },err=>say(err.code===1?'Anh cần cho phép quyền Vị trí cho trang này.':'Lỗi định vị: '+err.message,1),
+  {enableHighAccuracy:true,maximumAge:5000,timeout:30000});
+  keepAwake();$('go').textContent='■ Dừng';$('go').classList.add('on');say('Đang tìm tín hiệu GPS…');
+};
+
+/* ---- Đọc file ---- */
+function parseLL(s){const m=String(s).replace(/°/g,'').split(',');return {lat:+m[0],lng:+m[1]}}
+function fromJSON(j){
+  const o=[];visits=[];
+  const segs=j.semanticSegments||(Array.isArray(j)?j:null);
+  if(segs)for(const s of segs){
+    if(s.timelinePath)for(const x of s.timelinePath){const ll=parseLL(x.point);o.push({...ll,t:Date.parse(x.time)})}
+    if(s.visit&&s.visit.topCandidate&&s.visit.topCandidate.placeLocation){const ll=parseLL(s.visit.topCandidate.placeLocation.latLng||s.visit.topCandidate.placeLocation);
+      o.push({...ll,t:Date.parse(s.startTime)},{...ll,t:Date.parse(s.endTime)})}
+    if(s.activity&&s.activity.start){const a=parseLL(s.activity.start.latLng||s.activity.start),b=parseLL(s.activity.end.latLng||s.activity.end);
+      o.push({...a,t:Date.parse(s.startTime)},{...b,t:Date.parse(s.endTime)})}}
+  if(j.locations)for(const x of j.locations)o.push({lat:x.latitudeE7/1e7,lng:x.longitudeE7/1e7,t:x.timestamp?Date.parse(x.timestamp):+x.timestampMs});
+  if(j.timelineObjects)for(const x of j.timelineObjects){
+    const a=x.activitySegment,v=x.placeVisit;
+    if(a&&a.simplifiedRawPath)for(const q of a.simplifiedRawPath.points)o.push({lat:(q.latE7||q.latitudeE7)/1e7,lng:(q.lngE7||q.longitudeE7)/1e7,t:q.timestamp?Date.parse(q.timestamp):+q.timestampMs});
+    else if(a&&a.startLocation){o.push({lat:a.startLocation.latitudeE7/1e7,lng:a.startLocation.longitudeE7/1e7,t:Date.parse(a.duration.startTimestamp)},{lat:a.endLocation.latitudeE7/1e7,lng:a.endLocation.longitudeE7/1e7,t:Date.parse(a.duration.endTimestamp)})}
+    if(v&&v.location){const ll={lat:v.location.latitudeE7/1e7,lng:v.location.longitudeE7/1e7};o.push({...ll,t:Date.parse(v.duration.startTimestamp)},{...ll,t:Date.parse(v.duration.endTimestamp)})}}
+  return o}
+function fromXML(txt){
+  const x=new DOMParser().parseFromString(txt,'application/xml'),o=[];
+  const tp=[...x.getElementsByTagName('trkpt'),...x.getElementsByTagName('rtept')];
+  for(const n of tp){const t=n.getElementsByTagName('time')[0];o.push({lat:+n.getAttribute('lat'),lng:+n.getAttribute('lon'),t:t?Date.parse(t.textContent):NaN})}
+  if(!o.length){const w=x.getElementsByTagName('when'),c=x.getElementsByTagNameNS('*','coord');
+    for(let i=0;i<c.length;i++){const v=c[i].textContent.trim().split(/\s+/);o.push({lat:+v[1],lng:+v[0],t:w[i]?Date.parse(w[i].textContent):NaN})}}
+  if(!o.length)for(const c of x.getElementsByTagName('coordinates'))for(const v of c.textContent.trim().split(/\s+/)){const a=v.split(',');o.push({lat:+a[1],lng:+a[0],t:NaN})}
+  return o}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  if(watch!==null)$('go').click();
+  say('Đang đọc '+f.name+'…');
+  try{const txt=await f.text();let o=/^\s*[\[{]/.test(txt)?fromJSON(JSON.parse(txt)):fromXML(txt);
+    o=o.filter(p=>isFinite(p.lat)&&isFinite(p.lng)&&Math.abs(p.lat)<=90);
+    const noTime=o.every(p=>!isFinite(p.t));
+    o.forEach((p,i)=>{if(!isFinite(p.t))p.t=noTime?i*1000:0});
+    if(!noTime)o.sort((a,b)=>a.t-b.t);
+    if(!o.length){say('Không tìm thấy điểm GPS nào trong file này.',1);return}
+    all=o;const days=[...new Set(o.map(p=>dkey(p.t)))];
+    const sel=$('day');
+    if(!noTime&&days.length>1){sel.innerHTML=days.slice().reverse().map(d=>'<option>'+esc(d)+'</option>').join('');sel.hidden=false;pickDay()}
+    else{sel.hidden=true;pts=o;save();render(true)}
+    say('Đã mở '+f.name+': '+o.length+' điểm'+(days.length>1?', '+days.length+' ngày. Chọn ngày ở ô bên trên.':'.')+(noTime?' File không có giờ nên không tính được điểm dừng.':''));
+  }catch(err){say('Không đọc được file: '+err.message,1)}
+  e.target.value='';
+};
+function pickDay(){const d=$('day').value;pts=all.filter(p=>dkey(p.t)===d);save();render(true)}
+$('day').onchange=pickDay;
+$('min').onchange=()=>render(false);
+
+/* ---- Xuất / xóa ---- */
+$('gpx').onclick=()=>{
+  if(!pts.length){say('Chưa có tuyến để lưu.',1);return}
+  const g='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ban do hanh trinh" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Hanh trinh '+dkey(pts[0].t)+'</name><trkseg>\n'+
+    pts.map(p=>'<trkpt lat="'+p.lat.toFixed(6)+'" lon="'+p.lng.toFixed(6)+'"><time>'+new Date(p.t).toISOString()+'</time></trkpt>').join('\n')+'\n</trkseg></trk></gpx>';
+  const fn='hanh-trinh-'+dkey(pts[0].t)+'.gpx';
+  if(framed){if(!dl){say('Bản này chưa lưu được file. Dùng nút Mở Google Maps để xem lại tuyến.',1);return}
+    dl.save({filename:fn,data:g}).then(()=>say('Đã lưu file GPX.'),()=>say('Chưa lưu được file GPX.',1));return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([g],{type:'application/gpx+xml'}));
+  a.download=fn;document.body.appendChild(a);a.click();a.remove();
+  say('Đã lưu file GPX.')};
+$('gm').onclick=e=>{if(!pts.length){e.preventDefault();say('Chưa có tuyến.',1)}};
+const conf={n:0};
+$('clr').onclick=()=>{if(!conf.n){conf.n=1;$('clr').textContent='Bấm lần nữa để xóa';setTimeout(()=>{conf.n=0;$('clr').textContent='Xóa'},4000);return}
+  if(watch!==null)$('go').click();pts=[];all=[];save();$('day').hidden=true;delete $('go').dataset.ok;render(false);say('Đã xóa tuyến.');conf.n=0;$('clr').textContent='Xóa'};
+
+try{pts=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){pts=[]}
+render(true);
+if(pts.length)say('Đã mở lại tuyến lưu lần trước ('+pts.length+' điểm).');
+}
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{})</script>
+</body>
+</html>
